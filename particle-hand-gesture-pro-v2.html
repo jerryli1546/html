@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>手势控制 3D 粒子系统 · Pro v2</title>
+<style>
+  html, body { margin:0; padding:0; height:100%; background:#000; color:#fff; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overflow:hidden; }
+  #scene { position:fixed; inset:0; z-index:1; }
+  #cam-wrap {
+    position:fixed; right:16px; bottom:16px; width:220px; height:165px;
+    border-radius:12px; overflow:hidden; z-index:5;
+    border:1px solid rgba(255,255,255,.15); box-shadow:0 8px 28px rgba(0,0,0,.5);
+    background:#111;
+  }
+  #cam-wrap video, #cam-wrap canvas { position:absolute; inset:0; width:100%; height:100%; transform:scaleX(-1); object-fit:cover; }
+  #ui {
+    position:fixed; left:16px; top:16px; z-index:10;
+    background:rgba(15,15,20,.7); backdrop-filter:blur(14px);
+    -webkit-backdrop-filter:blur(14px);
+    border:1px solid rgba(255,255,255,.1);
+    border-radius:14px; padding:12px 14px; width:260px;
+    max-height: calc(100vh - 32px); overflow-y:auto;
+  }
+  @media (max-width: 480px) {
+    #ui {
+      width: calc(100vw - 32px);
+      max-height: 60vh;
+    }
+    #cam-wrap {
+      width: 160px;
+      height: 120px;
+      right: 8px;
+      bottom: 8px;
+    }
+    #status {
+      display: none;
+    }
+  }
+  #ui h2 { margin:0 0 10px 0; font-size:14px; font-weight:600; letter-spacing:.5px; opacity:.9; }
+  #ui .row { margin:10px 0; }
+  #ui label { display:block; font-size:11px; opacity:.65; margin-bottom:6px; text-transform:uppercase; letter-spacing:.6px; }
+  .models { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; }
+  .models button {
+    background:rgba(255,255,255,.06); color:#fff; border:1px solid rgba(255,255,255,.12);
+    padding:9px 4px; border-radius:8px; cursor:pointer; font-size:12px;
+    transition:.2s;
+  }
+  .models button:hover { background:rgba(255,255,255,.14); transform: translateY(-1px); }
+  .models button.active { background:linear-gradient(135deg,#5b8cff,#a55bff); border-color:transparent; box-shadow:0 4px 12px rgba(91,140,255,.4); }
+  #color { width:100%; height:36px; border:none; border-radius:8px; background:transparent; cursor:pointer; }
+  input[type=range] { width:100%; }
+  #status {
+    position:fixed; right:16px; top:16px; z-index:10;
+    background:rgba(15,15,20,.7); backdrop-filter:blur(12px);
+    border:1px solid rgba(255,255,255,.1); border-radius:10px;
+    padding:10px 14px; font-size:12px; min-width:160px;
+  }
+  #status .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:#888; margin-right:6px; vertical-align:middle; }
+  #status .dot.on { background:#3aff8c; box-shadow:0 0 8px #3aff8c; }
+  #status .meter { height:4px; background:rgba(255,255,255,.08); border-radius:2px; margin-top:6px; overflow:hidden; }
+  #status .meter > div { height:100%; background:linear-gradient(90deg,#5b8cff,#a55bff); width:0%; transition:width .15s; }
+  #status .lab { font-size:10px; opacity:.55; margin-top:8px; text-transform:uppercase; letter-spacing:.5px; }
+  .toggle { display:flex; align-items:center; gap:8px; font-size:12px; opacity:.85; }
+  .hint { font-size:11px; opacity:.6; margin-top:8px; line-height:1.5; }
+  #loader {
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.85); z-index:50; font-size:14px;
+  }
+  #ui::-webkit-scrollbar { width:6px; }
+  #ui::-webkit-scrollbar-thumb { background:rgba(255,255,255,.15); border-radius:3px; }
+  .cycle-row { display:flex; gap:6px; align-items:center; }
+  .cycle-row button { flex:1; padding:6px; background:rgba(255,255,255,.08); color:#fff; border:1px solid rgba(255,255,255,.1); border-radius:6px; cursor:pointer; font-size:11px; }
+  .cycle-row button:hover { background:rgba(255,255,255,.16); }
+  .cycle-row button.on { background:linear-gradient(135deg,#ff5bbb,#a55bff); border-color:transparent; }
+  .badge { display:inline-block; background:linear-gradient(135deg,#ff9a3c,#ff5bbb); color:#fff; font-size:10px; padding:2px 6px; border-radius:4px; margin-left:6px; }
+</style>
+</head>
+<body>
+<div id="loader">正在加载模型与摄像头…</div>
+<canvas id="scene"></canvas>
+
+<div id="ui">
+  <h2>✨ 粒子控制台 Pro v2</h2>
+  <div class="row">
+    <label>模型选择 (12 种)</label>
+    <div class="models" id="modelGrid"></div>
+  </div>
+  <div class="row">
+    <label>自动循环</label>
+    <div class="cycle-row">
+      <button id="cycleBtn">▶ 每 6 秒切换</button>
+      <button id="randomBtn">随机一个</button>
+    </div>
+  </div>
+  <div class="row">
+    <label>粒子颜色</label>
+    <input type="color" id="color" value="#7ec8ff" />
+    <div class="toggle" style="margin-top:6px;">
+      <input type="checkbox" id="rainbow" />
+      <label for="rainbow" style="margin:0;text-transform:none;letter-spacing:0;opacity:.85;">彩虹渐变模式</label>
+    </div>
+  </div>
+  <div class="row">
+    <label>粒子密度</label>
+    <input type="range" id="density" min="2000" max="60000" step="1000" value="25000" />
+  </div>
+  <div class="row">
+    <label>粒子大小</label>
+    <input type="range" id="size" min="0.5" max="6" step="0.1" value="1.6" />
+  </div>
+  <div class="row">
+    <label>手势缩放灵敏度<span class="badge">NEW</span></label>
+    <input type="range" id="zoomSensitivity" min="0.3" max="2.5" step="0.1" value="1.0" />
+  </div>
+  <div class="row">
+    <div class="toggle">
+      <input type="checkbox" id="zoomEnable" checked />
+      <label for="zoomEnable" style="margin:0;text-transform:none;letter-spacing:0;opacity:.85;">手型距离控制 缩放镜头</label>
+    </div>
+    <div class="toggle" style="margin-top:6px;">
+      <input type="checkbox" id="autoRotate" checked />
+      <label for="autoRotate" style="margin:0;text-transform:none;letter-spacing:0;opacity:.85;">自动旋转 (无手势时)</label>
+    </div>
+  </div>
+  <div class="hint">
+    手势映射：<br>
+    • 拇指 ↔ 食指 张合 → 粒子扩散/聚拢<br>
+    • <b>手掌靠近/远离摄像头 → 镜头放大/缩小</b><br>
+    • 手部左右上下移动 → 旋转视角<br>
+    （也可滚轮缩放、鼠标拖动旋转）
+  </div>
+</div>
+
+<div id="status">
+  <div><span class="dot" id="dot"></span><span id="stext">手势未识别</span></div>
+  <div class="lab">张合度</div>
+  <div class="meter"><div id="pinchBar"></div></div>
+  <div class="lab">手掌大小 (距离镜头)</div>
+  <div class="meter"><div id="zoomBar"></div></div>
+  <div class="lab" id="zoomVal">镜头距离 280</div>
+</div>
+
+<div id="cam-wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ============ Three.js 初始化 ============ */
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, alpha:true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000010, 0.0012);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 3000);
+camera.position.set(0, 0, 280);
+
+const CAMERA_MIN = 100;
+const CAMERA_MAX = 700;
+const CAMERA_DEFAULT = 280;
+
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/* ============ 圆形粒子贴图 ============ */
+function makeSpriteTexture(){
+  const s = 128;
+  const c = document.createElement('canvas'); c.width=c.height=s;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(s/2,s/2,0, s/2,s/2,s/2);
+  g.addColorStop(0,'rgba(255,255,255,1)');
+  g.addColorStop(0.25,'rgba(255,255,255,0.85)');
+  g.addColorStop(0.55,'rgba(255,255,255,0.25)');
+  g.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,s,s);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const sprite = makeSpriteTexture();
+
+/* ============ 12 种粒子模型 ============ */
+function genSaturn(N){
+  const out = new Float32Array(N*3);
+  const sphereN = Math.floor(N*0.55);
+  const ringN = N - sphereN;
+  const R = 50;
+  for(let i=0;i<sphereN;i++){
+    const t = i/sphereN;
+    const phi = Math.acos(1 - 2*t);
+    const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+    const r = R + (Math.random()-0.5)*1.5;
+    out[i*3]   = r*Math.sin(phi)*Math.cos(theta);
+    out[i*3+1] = r*Math.cos(phi)*0.95;
+    out[i*3+2] = r*Math.sin(phi)*Math.sin(theta);
+  }
+  for(let i=0;i<ringN;i++){
+    const idx = sphereN + i;
+    const a = Math.random()*Math.PI*2;
+    const thick = (Math.random()-0.5)*2.2;
+    const layer = Math.random();
+    let radius;
+    if(layer<0.3) radius = R*1.5 + Math.random()*15;
+    else if(layer<0.7) radius = R*1.85 + Math.random()*22;
+    else radius = R*2.4 + Math.random()*15;
+    out[idx*3]   = Math.cos(a)*radius;
+    out[idx*3+1] = thick;
+    out[idx*3+2] = Math.sin(a)*radius;
+  }
+  return out;
+}
+function genSphere(N){
+  const out = new Float32Array(N*3);
+  const R = 75;
+  for(let i=0;i<N;i++){
+    const u = Math.random(), v = Math.random();
+    const theta = 2*Math.PI*u;
+    const phi = Math.acos(2*v-1);
+    const r = R + (Math.random()-0.5)*4;
+    out[i*3]   = r*Math.sin(phi)*Math.cos(theta);
+    out[i*3+1] = r*Math.sin(phi)*Math.sin(theta);
+    out[i*3+2] = r*Math.cos(phi);
+  }
+  return out;
+}
+function genFirework(N){
+  const out = new Float32Array(N*3);
+  const mtnN = Math.floor(N*0.55);
+  const fwN = N - mtnN;
+  const W = 180, D = 120;
+  function h(x,z){
+    return Math.sin(x*0.04)*15 + Math.cos(z*0.05)*12 + Math.sin((x+z)*0.08)*6 + Math.sin(x*0.13+z*0.07)*4;
+  }
+  for(let i=0;i<mtnN;i++){
+    const x = (Math.random()-0.5)*W*2;
+    const z = (Math.random()-0.5)*D*2;
+    const y = h(x,z) - 50 + (Math.random()-0.5)*2.5;
+    out[i*3] = x; out[i*3+1] = y; out[i*3+2] = z;
+  }
+  const bursts = [
+    {c:[-60, 40, -20], r:42},
+    {c:[ 50, 60,  10], r:36},
+    {c:[  0, 80, -40], r:30},
+    {c:[ 80, 30, -60], r:26},
+  ];
+  for(let i=0;i<fwN;i++){
+    const b = bursts[i%bursts.length];
+    const u = Math.random(), v = Math.random();
+    const theta = 2*Math.PI*u;
+    const phi = Math.acos(2*v-1);
+    const r = b.r * (0.6 + Math.random()*0.5);
+    const idx = mtnN+i;
+    out[idx*3]   = b.c[0] + r*Math.sin(phi)*Math.cos(theta);
+    out[idx*3+1] = b.c[1] + r*Math.sin(phi)*Math.sin(theta);
+    out[idx*3+2] = b.c[2] + r*Math.cos(phi);
+  }
+  return out;
+}
+function genGalaxy(N){
+  const out = new Float32Array(N*3);
+  const arms = 4;
+  for(let i=0;i<N;i++){
+    const armIdx = i % arms;
+    const baseAngle = (armIdx / arms) * Math.PI * 2;
+    const r = Math.pow(Math.random(), 0.5) * 110;
+    const spin = r * 0.04;
+    const angle = baseAngle + spin + (Math.random()-0.5)*0.5;
+    const yJitter = (Math.random()-0.5) * (12 - r*0.08);
+    const rJitter = (Math.random()-0.5) * 6;
+    out[i*3]   = Math.cos(angle) * (r+rJitter);
+    out[i*3+1] = yJitter;
+    out[i*3+2] = Math.sin(angle) * (r+rJitter);
+  }
+  return out;
+}
+function genDNA(N){
+  const out = new Float32Array(N*3);
+  const half = Math.floor(N/2);
+  const radius = 30, height = 200, turns = 6;
+  for(let i=0;i<N;i++){
+    const strand = i < half ? 0 : 1;
+    const tIdx = strand===0 ? i : i-half;
+    const tCount = strand===0 ? half : N-half;
+    const t = tIdx / tCount;
+    const angle = t * Math.PI*2*turns + (strand ? Math.PI : 0);
+    const jitter = (Math.random()-0.5)*1.5;
+    out[i*3]   = Math.cos(angle) * (radius+jitter);
+    out[i*3+1] = (t-0.5) * height;
+    out[i*3+2] = Math.sin(angle) * (radius+jitter);
+  }
+  return out;
+}
+function genHeart(N){
+  const out = new Float32Array(N*3);
+  const scale = 4.5;
+  for(let i=0;i<N;i++){
+    const t = Math.random()*Math.PI*2;
+    const x = 16*Math.pow(Math.sin(t),3);
+    const y = 13*Math.cos(t) - 5*Math.cos(2*t) - 2*Math.cos(3*t) - Math.cos(4*t);
+    const inner = Math.sqrt(Math.random());
+    const z = (Math.random()-0.5) * 16 * (1-inner*0.3);
+    out[i*3]   = x * scale * inner + (Math.random()-0.5)*2;
+    out[i*3+1] = y * scale * inner + (Math.random()-0.5)*2;
+    out[i*3+2] = z;
+  }
+  return out;
+}
+function genCubeGrid(N){
+  const out = new Float32Array(N*3);
+  const size = 70;
+  for(let i=0;i<N;i++){
+    const face = Math.floor(Math.random()*6);
+    const u = (Math.random()-0.5)*2;
+    const v = (Math.random()-0.5)*2;
+    const isEdge = Math.random()<0.4;
+    let uu = isEdge ? Math.round(u*5)/5 : u;
+    let vv = isEdge ? Math.round(v*5)/5 : v;
+    let x,y,z;
+    switch(face){
+      case 0: x= size; y=uu*size; z=vv*size; break;
+      case 1: x=-size; y=uu*size; z=vv*size; break;
+      case 2: x=uu*size; y= size; z=vv*size; break;
+      case 3: x=uu*size; y=-size; z=vv*size; break;
+      case 4: x=uu*size; y=vv*size; z= size; break;
+      default:x=uu*size; y=vv*size; z=-size; break;
+    }
+    out[i*3]=x + (Math.random()-0.5)*0.5;
+    out[i*3+1]=y + (Math.random()-0.5)*0.5;
+    out[i*3+2]=z + (Math.random()-0.5)*0.5;
+  }
+  return out;
+}
+function genMobius(N){
+  const out = new Float32Array(N*3);
+  const R = 60;
+  for(let i=0;i<N;i++){
+    const u = Math.random()*Math.PI*2;
+    const v = (Math.random()-0.5)*30;
+    const cu = Math.cos(u), su = Math.sin(u);
+    const cu2 = Math.cos(u/2), su2 = Math.sin(u/2);
+    out[i*3]=(R + v*cu2)*cu;
+    out[i*3+1]=v*su2;
+    out[i*3+2]=(R + v*cu2)*su;
+  }
+  return out;
+}
+function genButterfly(N){
+  const out = new Float32Array(N*3);
+  const sigma=10, rho=28, beta=8/3;
+  let x=0.1, y=0, z=0;
+  const dt = 0.008;
+  for(let i=0;i<200;i++){
+    const dx=sigma*(y-x), dy=x*(rho-z)-y, dz=x*y-beta*z;
+    x+=dx*dt; y+=dy*dt; z+=dz*dt;
+  }
+  for(let i=0;i<N;i++){
+    const dx=sigma*(y-x), dy=x*(rho-z)-y, dz=x*y-beta*z;
+    x+=dx*dt; y+=dy*dt; z+=dz*dt;
+    out[i*3]   = x*2.5;
+    out[i*3+1] = z*2.5 - 60;
+    out[i*3+2] = y*2.5;
+  }
+  return out;
+}
+function genTornado(N){
+  const out = new Float32Array(N*3);
+  const height = 220;
+  for(let i=0;i<N;i++){
+    const t = Math.random();
+    const y = (t-0.5)*height;
+    const radius = 8 + Math.pow(t,1.4)*65 + Math.random()*4;
+    const angle = Math.random()*Math.PI*2 + t*Math.PI*8;
+    out[i*3]   = Math.cos(angle)*radius;
+    out[i*3+1] = y;
+    out[i*3+2] = Math.sin(angle)*radius;
+  }
+  return out;
+}
+function genBlackhole(N){
+  const out = new Float32Array(N*3);
+  for(let i=0;i<N;i++){
+    const r = 25 + Math.pow(Math.random(), 0.7) * 90;
+    const angle = Math.random()*Math.PI*2;
+    const thick = (Math.random()-0.5) * (3 + 8/(r/30));
+    const warp = Math.sin(angle*2) * 2;
+    out[i*3]   = Math.cos(angle)*r;
+    out[i*3+1] = thick + warp;
+    out[i*3+2] = Math.sin(angle)*r;
+  }
+  return out;
+}
+let _textCache = null;
+function genText(N, text='QODER'){
+  if(!_textCache || _textCache.text !== text){
+    const cw=600, ch=160;
+    const c = document.createElement('canvas'); c.width=cw; c.height=ch;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle='#000'; ctx.fillRect(0,0,cw,ch);
+    ctx.fillStyle='#fff';
+    ctx.font='bold 130px -apple-system,Arial,sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(text, cw/2, ch/2);
+    const data = ctx.getImageData(0,0,cw,ch).data;
+    const points = [];
+    for(let y=0;y<ch;y+=2){
+      for(let x=0;x<cw;x+=2){
+        const i = (y*cw + x)*4;
+        if(data[i] > 128) points.push([x,y]);
+      }
+    }
+    _textCache = { text, points, cw, ch };
+  }
+  const pts = _textCache.points;
+  const cw = _textCache.cw, ch = _textCache.ch;
+  const out = new Float32Array(N*3);
+  for(let i=0;i<N;i++){
+    const p = pts[Math.floor(Math.random()*pts.length)];
+    out[i*3]= (p[0] - cw/2) * 0.32;
+    out[i*3+1]= -(p[1] - ch/2) * 0.32;
+    out[i*3+2]= (Math.random()-0.5) * 8;
+  }
+  return out;
+}
+
+const generators = {
+  saturn:    { name:'土星',     fn:genSaturn },
+  sphere:    { name:'圆球',     fn:genSphere },
+  firework:  { name:'烟花',     fn:genFirework },
+  galaxy:    { name:'银河',     fn:genGalaxy },
+  dna:       { name:'DNA',      fn:genDNA },
+  heart:     { name:'心形',     fn:genHeart },
+  cube:      { name:'立方体',   fn:genCubeGrid },
+  mobius:    { name:'莫比乌斯', fn:genMobius },
+  butterfly: { name:'蝴蝶',     fn:genButterfly },
+  tornado:   { name:'龙卷风',   fn:genTornado },
+  blackhole: { name:'黑洞',     fn:genBlackhole },
+  text:      { name:'文字',     fn:(N)=>genText(N,'QODER') },
+};
+const modelKeys = Object.keys(generators);
+
+/* ============ 粒子系统 ============ */
+let particles, geom, mat;
+let positions, targets, velocities, randoms, colorAttr;
+let currentN = 25000;
+let baseColor = new THREE.Color(0x7ec8ff);
+let currentModel = 'saturn';
+
+function buildParticles(N){
+  if(particles){
+    scene.remove(particles);
+    geom.dispose(); mat.dispose();
+  }
+  positions  = new Float32Array(N*3);
+  velocities = new Float32Array(N*3);
+  randoms    = new Float32Array(N);
+  const colors = new Float32Array(N*3);
+  for(let i=0;i<N;i++){
+    positions[i*3]   = (Math.random()-0.5)*500;
+    positions[i*3+1] = (Math.random()-0.5)*500;
+    positions[i*3+2] = (Math.random()-0.5)*500;
+    randoms[i] = Math.random();
+    colors[i*3]=baseColor.r; colors[i*3+1]=baseColor.g; colors[i*3+2]=baseColor.b;
+  }
+  targets = generators[currentModel].fn(N);
+
+  geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  colorAttr = geom.attributes.color;
+  mat = new THREE.PointsMaterial({
+    size: parseFloat(sizeEl.value),
+    map: sprite,
+    vertexColors: true,
+    transparent:true,
+    opacity:0.92,
+    depthWrite:false,
+    blending:THREE.AdditiveBlending,
+    sizeAttenuation:true,
+  });
+  particles = new THREE.Points(geom, mat);
+  scene.add(particles);
+  refreshColors();
+}
+
+function changeModel(key){
+  currentModel = key;
+  targets = generators[key].fn(currentN);
+  document.querySelectorAll('#modelGrid button').forEach(b=>{
+    b.classList.toggle('active', b.dataset.model===key);
+  });
+}
+
+function refreshColors(){
+  if(!colorAttr) return;
+  const N = currentN;
+  if(rainbowEl.checked){
+    for(let i=0;i<N;i++){
+      const t = i/N;
+      const c = new THREE.Color().setHSL(t, 0.85, 0.6);
+      colorAttr.array[i*3]=c.r;
+      colorAttr.array[i*3+1]=c.g;
+      colorAttr.array[i*3+2]=c.b;
+    }
+  } else {
+    for(let i=0;i<N;i++){
+      colorAttr.array[i*3]=baseColor.r;
+      colorAttr.array[i*3+1]=baseColor.g;
+      colorAttr.array[i*3+2]=baseColor.b;
+    }
+  }
+  colorAttr.needsUpdate = true;
+}
+
+/* ============ UI 绑定 ============ */
+const grid = document.getElementById('modelGrid');
+modelKeys.forEach(k=>{
+  const b = document.createElement('button');
+  b.dataset.model = k;
+  b.textContent = generators[k].name;
+  if(k===currentModel) b.classList.add('active');
+  b.addEventListener('click', ()=>changeModel(k));
+  grid.appendChild(b);
+});
+
+const colorEl = document.getElementById('color');
+colorEl.addEventListener('input', e=>{ baseColor.set(e.target.value); refreshColors(); });
+
+const rainbowEl = document.getElementById('rainbow');
+rainbowEl.addEventListener('change', refreshColors);
+
+const densityEl = document.getElementById('density');
+densityEl.addEventListener('change', e=>{ currentN = parseInt(e.target.value); buildParticles(currentN); });
+
+const sizeEl = document.getElementById('size');
+sizeEl.addEventListener('input', e=>{ if(mat) mat.size = parseFloat(e.target.value); });
+
+const autoRotateEl = document.getElementById('autoRotate');
+const zoomEnableEl = document.getElementById('zoomEnable');
+const zoomSensEl   = document.getElementById('zoomSensitivity');
+
+let cycleTimer = null;
+const cycleBtn = document.getElementById('cycleBtn');
+cycleBtn.addEventListener('click', ()=>{
+  if(cycleTimer){
+    clearInterval(cycleTimer); cycleTimer=null;
+    cycleBtn.classList.remove('on');
+    cycleBtn.textContent = '▶ 每 6 秒切换';
+  } else {
+    cycleBtn.classList.add('on');
+    cycleBtn.textContent = '⏸ 停止循环';
+    cycleTimer = setInterval(()=>{
+      const i = modelKeys.indexOf(currentModel);
+      changeModel(modelKeys[(i+1)%modelKeys.length]);
+    }, 6000);
+  }
+});
+document.getElementById('randomBtn').addEventListener('click', ()=>{
+  const others = modelKeys.filter(k=>k!==currentModel);
+  changeModel(others[Math.floor(Math.random()*others.length)]);
+});
+
+buildParticles(currentN);
+
+/* ============ 手势识别 ============ */
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const dot = document.getElementById('dot');
+const stext = document.getElementById('stext');
+const pinchBar = document.getElementById('pinchBar');
+const zoomBar  = document.getElementById('zoomBar');
+const zoomVal  = document.getElementById('zoomVal');
+
+let pinchValue = 0.5;
+let smoothedPinch = 0.5;
+let handX = 0, handY = 0;
+let smoothedHX = 0, smoothedHY = 0;
+let handDetected = false;
+
+// 手掌大小（占画面宽度比例 0~1，越大表示手越靠近镜头）
+let palmSize = 0;
+let smoothedPalmSize = 0;
+// 目标镜头距离
+let targetCameraZ = CAMERA_DEFAULT;
+
+function loadScript(src){
+  return new Promise((res,rej)=>{
+    const s = document.createElement('script');
+    s.src = src; s.crossOrigin='anonymous';
+    s.onload = ()=>res(); s.onerror = ()=>rej(new Error('load fail '+src));
+    document.head.appendChild(s);
+  });
+}
+
+async function setupHands(){
+  await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+  await loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+
+  const hands = new Hands({ locateFile: f=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+  hands.setOptions({
+    maxNumHands:1,
+    modelComplexity:1,
+    minDetectionConfidence:0.6,
+    minTrackingConfidence:0.6,
+  });
+  hands.onResults(onHandsResults);
+
+  const cam = new Camera(video, {
+    onFrame: async ()=>{ await hands.send({ image: video }); },
+    width:320, height:240
+  });
+  await cam.start();
+
+  const sync = ()=>{
+    overlay.width = video.videoWidth || 320;
+    overlay.height = video.videoHeight || 240;
+  };
+  video.addEventListener('loadedmetadata', sync);
+  sync();
+}
+
+function dist(a,b){
+  const dx=a.x-b.x, dy=a.y-b.y;
+  return Math.sqrt(dx*dx+dy*dy);
+}
+
+function onHandsResults(res){
+  octx.clearRect(0,0,overlay.width,overlay.height);
+  if(res.multiHandLandmarks && res.multiHandLandmarks.length>0){
+    const lm = res.multiHandLandmarks[0];
+    handDetected = true;
+    dot.classList.add('on');
+
+    // —— 1) 张合度 (拇指尖 ↔ 食指尖 / 掌长归一化)
+    const palmLen = dist(lm[0], lm[9]) || 0.05;
+    const d = dist(lm[4], lm[8]) / palmLen;
+    let p = (d - 0.25) / (2.2 - 0.25);
+    p = Math.max(0, Math.min(1, p));
+    pinchValue = p;
+
+    // —— 2) 手掌大小 (绝对值，相对于摄像头画面 0~1)
+    // 用包围盒对角线做最稳健的"大小"度量
+    let minX=1, maxX=0, minY=1, maxY=0;
+    for(const pt of lm){
+      if(pt.x<minX) minX=pt.x;
+      if(pt.x>maxX) maxX=pt.x;
+      if(pt.y<minY) minY=pt.y;
+      if(pt.y>maxY) maxY=pt.y;
+    }
+    const bbW = maxX-minX, bbH = maxY-minY;
+    palmSize = Math.sqrt(bbW*bbW + bbH*bbH); // 0~~1.4
+    // 一般 0.25(远) ~ 0.95(很近), 归一化到 0~1
+    palmSize = Math.max(0, Math.min(1, (palmSize - 0.20) / (0.85 - 0.20)));
+
+    // —— 3) 手部位置 (用于旋转)
+    const cx = (lm[0].x + lm[9].x)/2;
+    const cy = (lm[0].y + lm[9].y)/2;
+    handX = cx*2 - 1;
+    handY = cy*2 - 1;
+
+    stext.textContent = '已识别';
+    drawLandmarks(lm, minX, minY, maxX, maxY);
+  } else {
+    handDetected = false;
+    dot.classList.remove('on');
+    stext.textContent = '手势未识别';
+  }
+}
+
+function drawLandmarks(lm, minX, minY, maxX, maxY){
+  const W = overlay.width, H = overlay.height;
+  octx.save();
+  // 包围盒
+  if(minX!==undefined){
+    octx.strokeStyle = 'rgba(255,180,80,.8)';
+    octx.lineWidth = 1.5;
+    octx.setLineDash([4,3]);
+    octx.strokeRect(minX*W, minY*H, (maxX-minX)*W, (maxY-minY)*H);
+    octx.setLineDash([]);
+  }
+  octx.strokeStyle = 'rgba(120,200,255,0.85)';
+  octx.lineWidth = 2;
+  const conn = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[0,17],[17,18],[18,19],[19,20]
+  ];
+  octx.beginPath();
+  for(const [a,b] of conn){
+    octx.moveTo(lm[a].x*W, lm[a].y*H);
+    octx.lineTo(lm[b].x*W, lm[b].y*H);
+  }
+  octx.stroke();
+  octx.fillStyle = '#7ec8ff';
+  for(const p of lm){
+    octx.beginPath(); octx.arc(p.x*W, p.y*H, 3, 0, Math.PI*2); octx.fill();
+  }
+  octx.restore();
+}
+
+/* ============ 渲染循环 ============ */
+const clock = new THREE.Clock();
+function animate(){
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = performance.now()*0.001;
+
+  smoothedPinch    += (pinchValue - smoothedPinch) * 0.12;
+  smoothedHX       += (handX  - smoothedHX) * 0.08;
+  smoothedHY       += (handY  - smoothedHY) * 0.08;
+  smoothedPalmSize += (palmSize - smoothedPalmSize) * 0.10;
+
+  // —— 镜头距离：手掌大 → Z 小 (近)；手掌小 → Z 大 (远)
+  if(handDetected && zoomEnableEl.checked){
+    const sens = parseFloat(zoomSensEl.value);
+    // 把灵敏度作用在 palmSize 围绕 0.5 中心点的偏移上
+    const centered = (smoothedPalmSize - 0.5) * sens + 0.5;
+    const k = Math.max(0, Math.min(1, centered));
+    targetCameraZ = CAMERA_MAX - k * (CAMERA_MAX - CAMERA_MIN);
+  }
+  // 平滑应用到摄像机
+  camera.position.z += (targetCameraZ - camera.position.z) * 0.08;
+
+  // —— 粒子物理
+  const scale = 0.4 + smoothedPinch * 1.4;
+  const N = currentN;
+  for(let i=0;i<N;i++){
+    const ix=i*3, iy=i*3+1, iz=i*3+2;
+    const tx = targets[ix]*scale;
+    const ty = targets[iy]*scale;
+    const tz = targets[iz]*scale;
+    const dx = tx - positions[ix];
+    const dy = ty - positions[iy];
+    const dz = tz - positions[iz];
+    const k = 3.2, damp = 0.86;
+    velocities[ix] = velocities[ix]*damp + dx*k*dt;
+    velocities[iy] = velocities[iy]*damp + dy*k*dt;
+    velocities[iz] = velocities[iz]*damp + dz*k*dt;
+    const r = randoms[i];
+    const n = Math.sin(t*1.5 + r*30)*0.06;
+    positions[ix] += velocities[ix]*dt + n;
+    positions[iy] += velocities[iy]*dt + Math.cos(t*1.3 + r*22)*0.06;
+    positions[iz] += velocities[iz]*dt + n*0.7;
+  }
+  geom.attributes.position.needsUpdate = true;
+
+  if(particles){
+    if(handDetected){
+      const targetRotY = -smoothedHX * 1.2;
+      const targetRotX =  smoothedHY * 0.6;
+      particles.rotation.y += (targetRotY - particles.rotation.y)*0.05;
+      particles.rotation.x += (targetRotX - particles.rotation.x)*0.05;
+    } else if(autoRotateEl.checked){
+      particles.rotation.y += dt*0.15;
+    }
+  }
+
+  // 状态条
+  pinchBar.style.width = (smoothedPinch*100).toFixed(0)+'%';
+  zoomBar.style.width  = (smoothedPalmSize*100).toFixed(0)+'%';
+  zoomVal.textContent  = `镜头距离 ${camera.position.z.toFixed(0)}`;
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+animate();
+
+/* ============ 启动 ============ */
+(async ()=>{
+  try{
+    await setupHands();
+    document.getElementById('loader').style.display='none';
+  }catch(e){
+    document.getElementById('loader').innerHTML =
+      '⚠️ 无法启动摄像头或加载手势模型：<br>'+e.message+
+      '<br><br>请确认浏览器允许摄像头权限，并使用 Chrome/Edge 打开。<br>未联网时手势识别不可用，但鼠标拖动仍可旋转。<br><br><button onclick="document.getElementById(\'loader\').style.display=\'none\'" style="margin-top:10px;padding:8px 20px;background:#5b8cff;border:none;color:#fff;border-radius:6px;cursor:pointer;">仍然继续</button>';
+  }
+})();
+
+/* 鼠标备用 */
+let dragging=false, lx=0, ly=0;
+canvas.addEventListener('pointerdown', e=>{ dragging=true; lx=e.clientX; ly=e.clientY; });
+window.addEventListener('pointerup', ()=>dragging=false);
+window.addEventListener('pointermove', e=>{
+  if(!dragging || !particles) return;
+  particles.rotation.y += (e.clientX-lx)*0.005;
+  particles.rotation.x += (e.clientY-ly)*0.005;
+  lx=e.clientX; ly=e.clientY;
+});
+canvas.addEventListener('wheel', e=>{
+  targetCameraZ = Math.max(CAMERA_MIN, Math.min(CAMERA_MAX, targetCameraZ + e.deltaY*0.4));
+}, { passive:true });
+</script>
+</body>
+</html>

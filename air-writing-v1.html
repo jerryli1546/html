@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>隔空写字 - 手势交互系统</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  overflow: hidden;
+  background: #1a1a2e;
+  font-family: 'Segoe UI', sans-serif;
+}
+#container {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+}
+#video {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+  z-index: 1;
+}
+#drawCanvas {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  z-index: 2;
+  pointer-events: none;
+}
+#uiCanvas {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  z-index: 3;
+  pointer-events: none;
+}
+#particleCanvas {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  z-index: 4;
+  pointer-events: none;
+}
+#statusBar {
+  position: absolute;
+  top: 16px; left: 16px;
+  z-index: 10;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.status-badge {
+  background: rgba(0,0,0,0.7);
+  color: #fff;
+  padding: 6px 14px;
+  border-radius: 20px;
+  font-size: 13px;
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,0.15);
+}
+.status-badge.active {
+  background: rgba(76, 175, 80, 0.8);
+  border-color: rgba(76, 175, 80, 0.6);
+}
+#hint {
+  position: absolute;
+  bottom: 20px; left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  background: rgba(0,0,0,0.75);
+  color: #eee;
+  padding: 10px 24px;
+  border-radius: 24px;
+  font-size: 13px;
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255,255,255,0.1);
+  transition: opacity 0.3s;
+}
+#cursor {
+  position: absolute;
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  pointer-events: none;
+  transition: width 0.1s, height 0.1s;
+  box-shadow: 0 0 10px rgba(255,255,255,0.5);
+}
+</style>
+</head>
+<body>
+<div id="container">
+  <video id="video" autoplay playsinline></video>
+  <canvas id="drawCanvas"></canvas>
+  <canvas id="uiCanvas"></canvas>
+  <canvas id="particleCanvas"></canvas>
+  <div id="cursor"></div>
+  <div id="statusBar">
+    <div class="status-badge" id="modeBadge">🖊️ 画笔模式</div>
+    <div class="status-badge" id="gestureBadge">等待手势...</div>
+  </div>
+  <div id="hint">✋ 张开手掌打开工具面板 | 👌 拇指食指捏合写字 | ✌️ 食指中指张开消散文字</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.min.js"></script>
+
+<script>
+const video = document.getElementById('video');
+const drawCanvas = document.getElementById('drawCanvas');
+const uiCanvas = document.getElementById('uiCanvas');
+const particleCanvas = document.getElementById('particleCanvas');
+const cursorEl = document.getElementById('cursor');
+const modeBadge = document.getElementById('modeBadge');
+const gestureBadge = document.getElementById('gestureBadge');
+
+const drawCtx = drawCanvas.getContext('2d');
+const uiCtx = uiCanvas.getContext('2d');
+const particleCtx = particleCanvas.getContext('2d');
+
+let W, H;
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  drawCanvas.width = W; drawCanvas.height = H;
+  uiCanvas.width = W; uiCanvas.height = H;
+  particleCanvas.width = W; particleCanvas.height = H;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// State
+let currentTool = 'pen'; // 'pen' or 'eraser'
+let penColor = '#00ffcc';
+let penSize = 4;
+let isDrawing = false;
+let lastPoint = null;
+let showPanel = false;
+let panelCooldown = 0;
+let strokes = []; // all drawn strokes (array of {points, color, size, tool})
+let currentStroke = null;
+let particles = [];
+let scale = 1;
+let scaleCenter = { x: W / 2, y: H / 2 };
+let lastPinchDist = null;
+let gestureState = 'idle'; // 'idle', 'writing', 'panel', 'zooming', 'dissolving'
+
+// Panel options
+const colors = ['#00ffcc', '#ff4488', '#ffcc00', '#44aaff', '#ff8800', '#aa55ff', '#ffffff'];
+const sizes = [2, 4, 6, 10, 16];
+
+// Smoothing
+let smoothX = 0, smoothY = 0;
+const smoothFactor = 0.45;
+
+// MediaPipe Hands setup
+const hands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 2,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7,
+  minTrackingConfidence: 0.6
+});
+
+hands.onResults(onResults);
+
+// Camera
+const camera = new Camera(video, {
+  onFrame: async () => { await hands.send({ image: video }); },
+  width: 1280,
+  height: 720
+});
+camera.start();
+
+function dist(a, b) {
+  return Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
+}
+
+function isFingerExtended(landmarks, tip, pip) {
+  return landmarks[tip].y < landmarks[pip].y - 0.02;
+}
+
+function isThumbExtended(landmarks) {
+  // Thumb tip vs thumb IP
+  return Math.abs(landmarks[4].x - landmarks[3].x) > 0.04;
+}
+
+function isPalmOpen(landmarks) {
+  const indexExt = isFingerExtended(landmarks, 8, 6);
+  const middleExt = isFingerExtended(landmarks, 12, 10);
+  const ringExt = isFingerExtended(landmarks, 16, 14);
+  const pinkyExt = isFingerExtended(landmarks, 20, 18);
+  const thumbExt = isThumbExtended(landmarks);
+  return indexExt && middleExt && ringExt && pinkyExt && thumbExt;
+}
+
+function isPinch(landmarks) {
+  const thumbTip = landmarks[4];
+  const indexTip = landmarks[8];
+  const d = dist(thumbTip, indexTip);
+  return d < 0.05;
+}
+
+function isIndexOnly(landmarks) {
+  const indexExt = isFingerExtended(landmarks, 8, 6);
+  const middleExt = isFingerExtended(landmarks, 12, 10);
+  const ringExt = isFingerExtended(landmarks, 16, 14);
+  const pinkyExt = isFingerExtended(landmarks, 20, 18);
+  return indexExt && !middleExt && !ringExt && !pinkyExt;
+}
+
+function isPeaceSign(landmarks) {
+  const indexExt = isFingerExtended(landmarks, 8, 6);
+  const middleExt = isFingerExtended(landmarks, 12, 10);
+  const ringExt = isFingerExtended(landmarks, 16, 14);
+  const pinkyExt = isFingerExtended(landmarks, 20, 18);
+  return indexExt && middleExt && !ringExt && !pinkyExt;
+}
+
+function getLandmarkPos(lm) {
+  return { x: (1 - lm.x) * W, y: lm.y * H };
+}
+
+function onResults(results) {
+  if (panelCooldown > 0) panelCooldown--;
+
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+    gestureBadge.textContent = '未检测到手';
+    cursorEl.style.display = 'none';
+    if (isDrawing && currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+    }
+    isDrawing = false;
+    lastPoint = null;
+    lastPinchDist = null;
+    return;
+  }
+
+  const handsData = results.multiHandLandmarks;
+
+  // Two-hand zoom
+  if (handsData.length === 2) {
+    const lm1 = handsData[0];
+    const lm2 = handsData[1];
+    const idx1 = getLandmarkPos(lm1[8]);
+    const idx2 = getLandmarkPos(lm2[8]);
+    const currentDist = dist(idx1, idx2);
+
+    // Check if both index fingers are extended
+    const hand1IndexOnly = isFingerExtended(lm1, 8, 6);
+    const hand2IndexOnly = isFingerExtended(lm2, 8, 6);
+
+    if (hand1IndexOnly && hand2IndexOnly) {
+      if (lastPinchDist !== null) {
+        const ratio = currentDist / lastPinchDist;
+        scale *= ratio;
+        scale = Math.max(0.3, Math.min(3, scale));
+        scaleCenter = { x: (idx1.x + idx2.x) / 2, y: (idx1.y + idx2.y) / 2 };
+        gestureState = 'zooming';
+        gestureBadge.textContent = '🔍 缩放: ' + (scale * 100).toFixed(0) + '%';
+      }
+      lastPinchDist = currentDist;
+      redrawStrokes();
+      return;
+    }
+    lastPinchDist = null;
+  } else {
+    lastPinchDist = null;
+  }
+
+  // Single hand gestures
+  const landmarks = handsData[0];
+  const indexTip = getLandmarkPos(landmarks[8]);
+
+  // Smooth cursor
+  smoothX += (indexTip.x - smoothX) * smoothFactor;
+  smoothY += (indexTip.y - smoothY) * smoothFactor;
+
+  cursorEl.style.display = 'block';
+  cursorEl.style.left = smoothX + 'px';
+  cursorEl.style.top = smoothY + 'px';
+
+  // Detect gestures
+  const palmOpen = isPalmOpen(landmarks);
+  const pinch = isPinch(landmarks);
+  const peace = isPeaceSign(landmarks);
+  const indexOnly = isIndexOnly(landmarks);
+
+  // Palm open -> toggle panel
+  if (palmOpen && panelCooldown <= 0) {
+    showPanel = !showPanel;
+    panelCooldown = 20; // prevent rapid toggling
+    if (isDrawing && currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+    }
+    isDrawing = false;
+    lastPoint = null;
+    gestureState = showPanel ? 'panel' : 'idle';
+    gestureBadge.textContent = showPanel ? '✋ 工具面板' : '✋ 关闭面板';
+  }
+
+  // Panel interaction
+  if (showPanel) {
+    gestureState = 'panel';
+    gestureBadge.textContent = '☝️ 食指选择工具';
+    cursorEl.style.borderColor = '#ffcc00';
+    cursorEl.style.width = '28px';
+    cursorEl.style.height = '28px';
+
+    if (indexOnly) {
+      checkPanelSelection(smoothX, smoothY);
+    }
+    drawPanel();
+    return;
+  } else {
+    uiCtx.clearRect(0, 0, W, H);
+    cursorEl.style.borderColor = '#fff';
+    cursorEl.style.width = '20px';
+    cursorEl.style.height = '20px';
+  }
+
+  // Peace sign -> dissolve
+  if (peace && !showPanel) {
+    gestureState = 'dissolving';
+    gestureBadge.textContent = '✌️ 消散文字';
+    triggerDissolve();
+    if (isDrawing && currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+    }
+    isDrawing = false;
+    lastPoint = null;
+    return;
+  }
+
+  // Pinch -> draw
+  if (pinch && !showPanel) {
+    gestureState = 'writing';
+    gestureBadge.textContent = currentTool === 'pen' ? '👌 写字中...' : '👌 擦除中...';
+    cursorEl.style.borderColor = currentTool === 'pen' ? penColor : '#ff5555';
+    cursorEl.style.width = (penSize * 2 + 10) + 'px';
+    cursorEl.style.height = (penSize * 2 + 10) + 'px';
+
+    if (!isDrawing) {
+      isDrawing = true;
+      currentStroke = { points: [], color: penColor, size: penSize, tool: currentTool };
+    }
+
+    const pt = { x: smoothX, y: smoothY };
+    currentStroke.points.push(pt);
+
+    if (lastPoint) {
+      drawSegment(lastPoint, pt, currentStroke);
+    }
+    lastPoint = pt;
+  } else {
+    if (isDrawing && currentStroke) {
+      strokes.push(currentStroke);
+      currentStroke = null;
+    }
+    isDrawing = false;
+    lastPoint = null;
+
+    if (!peace && !palmOpen) {
+      gestureState = 'idle';
+      gestureBadge.textContent = indexOnly ? '☝️ 待命' : '✊ 待命';
+    }
+  }
+
+  updateModeBadge();
+}
+
+function drawSegment(from, to, stroke) {
+  drawCtx.save();
+  drawCtx.translate(scaleCenter.x, scaleCenter.y);
+  drawCtx.scale(scale, scale);
+  drawCtx.translate(-scaleCenter.x, -scaleCenter.y);
+
+  if (stroke.tool === 'eraser') {
+    drawCtx.globalCompositeOperation = 'destination-out';
+    drawCtx.strokeStyle = 'rgba(0,0,0,1)';
+    drawCtx.lineWidth = stroke.size * 4;
+  } else {
+    drawCtx.globalCompositeOperation = 'source-over';
+    drawCtx.strokeStyle = stroke.color;
+    drawCtx.lineWidth = stroke.size;
+    drawCtx.shadowColor = stroke.color;
+    drawCtx.shadowBlur = stroke.size * 2;
+  }
+
+  drawCtx.lineCap = 'round';
+  drawCtx.lineJoin = 'round';
+  drawCtx.beginPath();
+
+  // Apply inverse transform to points for correct drawing
+  const invScale = 1 / scale;
+  const fx = scaleCenter.x + (from.x - scaleCenter.x) * invScale;
+  const fy = scaleCenter.y + (from.y - scaleCenter.y) * invScale;
+  const tx = scaleCenter.x + (to.x - scaleCenter.x) * invScale;
+  const ty = scaleCenter.y + (to.y - scaleCenter.y) * invScale;
+
+  drawCtx.moveTo(fx, fy);
+  drawCtx.lineTo(tx, ty);
+  drawCtx.stroke();
+  drawCtx.restore();
+}
+
+function redrawStrokes() {
+  drawCtx.clearRect(0, 0, W, H);
+  drawCtx.save();
+  drawCtx.translate(scaleCenter.x, scaleCenter.y);
+  drawCtx.scale(scale, scale);
+  drawCtx.translate(-scaleCenter.x, -scaleCenter.y);
+
+  for (const stroke of strokes) {
+    if (stroke.points.length < 2) continue;
+    if (stroke.tool === 'eraser') {
+      drawCtx.globalCompositeOperation = 'destination-out';
+      drawCtx.strokeStyle = 'rgba(0,0,0,1)';
+      drawCtx.lineWidth = stroke.size * 4;
+      drawCtx.shadowBlur = 0;
+    } else {
+      drawCtx.globalCompositeOperation = 'source-over';
+      drawCtx.strokeStyle = stroke.color;
+      drawCtx.lineWidth = stroke.size;
+      drawCtx.shadowColor = stroke.color;
+      drawCtx.shadowBlur = stroke.size * 1.5;
+    }
+    drawCtx.lineCap = 'round';
+    drawCtx.lineJoin = 'round';
+    drawCtx.beginPath();
+    drawCtx.moveTo(stroke.points[0].x, stroke.points[0].y);
+    for (let i = 1; i < stroke.points.length; i++) {
+      drawCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
+    }
+    drawCtx.stroke();
+  }
+
+  if (currentStroke && currentStroke.points.length >= 2) {
+    const stroke = currentStroke;
+    if (stroke.tool === 'eraser') {
+      drawCtx.globalCompositeOperation = 'destination-out';
+      drawCtx.strokeStyle = 'rgba(0,0,0,1)';
+      drawCtx.lineWidth = stroke.size * 4;
+      drawCtx.shadowBlur = 0;
+    } else {
+      drawCtx.globalCompositeOperation = 'source-over';
+      drawCtx.strokeStyle = stroke.color;
+      drawCtx.lineWidth = stroke.size;
+      drawCtx.shadowColor = stroke.color;
+      drawCtx.shadowBlur = stroke.size * 1.5;
+    }
+    drawCtx.lineCap = 'round';
+    drawCtx.lineJoin = 'round';
+    drawCtx.beginPath();
+    drawCtx.moveTo(stroke.points[0].x, stroke.points[0].y);
+    for (let i = 1; i < stroke.points.length; i++) {
+      drawCtx.lineTo(stroke.points[i].x, stroke.points[i].y);
+    }
+    drawCtx.stroke();
+  }
+
+  drawCtx.restore();
+}
+
+// Panel Drawing
+function drawPanel() {
+  uiCtx.clearRect(0, 0, W, H);
+
+  const panelW = 320;
+  const panelH = 380;
+  const px = W / 2 - panelW / 2;
+  const py = H / 2 - panelH / 2;
+
+  // Panel background
+  uiCtx.fillStyle = 'rgba(20, 20, 40, 0.92)';
+  uiCtx.strokeStyle = 'rgba(100, 200, 255, 0.4)';
+  uiCtx.lineWidth = 2;
+  roundRect(uiCtx, px, py, panelW, panelH, 16);
+  uiCtx.fill();
+  uiCtx.stroke();
+
+  // Title
+  uiCtx.fillStyle = '#fff';
+  uiCtx.font = 'bold 18px Segoe UI';
+  uiCtx.textAlign = 'center';
+  uiCtx.fillText('🎨 工具面板', W / 2, py + 35);
+
+  // Tool selection
+  uiCtx.font = '14px Segoe UI';
+  uiCtx.textAlign = 'left';
+  uiCtx.fillStyle = '#aaa';
+  uiCtx.fillText('工具:', px + 20, py + 70);
+
+  // Pen button
+  const penBtnX = px + 80;
+  const penBtnY = py + 55;
+  uiCtx.fillStyle = currentTool === 'pen' ? 'rgba(0, 255, 200, 0.3)' : 'rgba(255,255,255,0.1)';
+  uiCtx.strokeStyle = currentTool === 'pen' ? '#00ffcc' : '#666';
+  roundRect(uiCtx, penBtnX, penBtnY, 90, 30, 8);
+  uiCtx.fill(); uiCtx.stroke();
+  uiCtx.fillStyle = '#fff';
+  uiCtx.textAlign = 'center';
+  uiCtx.fillText('🖊️ 画笔', penBtnX + 45, penBtnY + 20);
+
+  // Eraser button
+  const eraserBtnX = px + 185;
+  const eraserBtnY = py + 55;
+  uiCtx.fillStyle = currentTool === 'eraser' ? 'rgba(255, 80, 80, 0.3)' : 'rgba(255,255,255,0.1)';
+  uiCtx.strokeStyle = currentTool === 'eraser' ? '#ff5555' : '#666';
+  roundRect(uiCtx, eraserBtnX, eraserBtnY, 90, 30, 8);
+  uiCtx.fill(); uiCtx.stroke();
+  uiCtx.fillStyle = '#fff';
+  uiCtx.textAlign = 'center';
+  uiCtx.fillText('🧽 橡皮擦', eraserBtnX + 45, eraserBtnY + 20);
+
+  // Colors
+  uiCtx.textAlign = 'left';
+  uiCtx.fillStyle = '#aaa';
+  uiCtx.fillText('颜色:', px + 20, py + 125);
+  const colorStartX = px + 80;
+  const colorY = py + 108;
+  for (let i = 0; i < colors.length; i++) {
+    const cx = colorStartX + i * 34;
+    uiCtx.beginPath();
+    uiCtx.arc(cx + 12, colorY + 12, 13, 0, Math.PI * 2);
+    uiCtx.fillStyle = colors[i];
+    uiCtx.fill();
+    if (penColor === colors[i]) {
+      uiCtx.strokeStyle = '#fff';
+      uiCtx.lineWidth = 3;
+      uiCtx.stroke();
+    }
+  }
+
+  // Sizes
+  uiCtx.textAlign = 'left';
+  uiCtx.fillStyle = '#aaa';
+  uiCtx.font = '14px Segoe UI';
+  uiCtx.fillText('大小:', px + 20, py + 180);
+  const sizeStartX = px + 80;
+  const sizeY = py + 163;
+  for (let i = 0; i < sizes.length; i++) {
+    const sx = sizeStartX + i * 46;
+    uiCtx.beginPath();
+    uiCtx.arc(sx + 15, sizeY + 14, sizes[i] + 4, 0, Math.PI * 2);
+    uiCtx.fillStyle = penSize === sizes[i] ? 'rgba(0,255,200,0.4)' : 'rgba(255,255,255,0.15)';
+    uiCtx.fill();
+    uiCtx.beginPath();
+    uiCtx.arc(sx + 15, sizeY + 14, sizes[i], 0, Math.PI * 2);
+    uiCtx.fillStyle = penColor;
+    uiCtx.fill();
+    if (penSize === sizes[i]) {
+      uiCtx.strokeStyle = '#fff';
+      uiCtx.lineWidth = 2;
+      uiCtx.beginPath();
+      uiCtx.arc(sx + 15, sizeY + 14, sizes[i] + 6, 0, Math.PI * 2);
+      uiCtx.stroke();
+    }
+  }
+
+  // Instructions
+  uiCtx.fillStyle = '#888';
+  uiCtx.font = '12px Segoe UI';
+  uiCtx.textAlign = 'center';
+  uiCtx.fillText('☝️ 用食指指向选项选择', W / 2, py + panelH - 60);
+  uiCtx.fillText('✋ 张开手掌关闭面板', W / 2, py + panelH - 38);
+
+  // Preview
+  uiCtx.fillStyle = '#aaa';
+  uiCtx.font = '14px Segoe UI';
+  uiCtx.textAlign = 'left';
+  uiCtx.fillText('预览:', px + 20, py + 250);
+  uiCtx.beginPath();
+  uiCtx.moveTo(px + 80, py + 245);
+  uiCtx.bezierCurveTo(px + 130, py + 230, px + 180, py + 260, px + 250, py + 245);
+  uiCtx.strokeStyle = penColor;
+  uiCtx.lineWidth = penSize;
+  uiCtx.lineCap = 'round';
+  uiCtx.shadowColor = penColor;
+  uiCtx.shadowBlur = penSize * 2;
+  uiCtx.stroke();
+  uiCtx.shadowBlur = 0;
+}
+
+function checkPanelSelection(mx, my) {
+  const panelW = 320;
+  const panelH = 380;
+  const px = W / 2 - panelW / 2;
+  const py = H / 2 - panelH / 2;
+
+  // Tool buttons
+  const penBtnX = px + 80, penBtnY = py + 55;
+  if (mx > penBtnX && mx < penBtnX + 90 && my > penBtnY && my < penBtnY + 30) {
+    currentTool = 'pen';
+  }
+  const eraserBtnX = px + 185, eraserBtnY = py + 55;
+  if (mx > eraserBtnX && mx < eraserBtnX + 90 && my > eraserBtnY && my < eraserBtnY + 30) {
+    currentTool = 'eraser';
+  }
+
+  // Colors
+  const colorStartX = px + 80;
+  const colorY = py + 108;
+  for (let i = 0; i < colors.length; i++) {
+    const cx = colorStartX + i * 34 + 12;
+    const cy = colorY + 12;
+    if (dist({ x: mx, y: my }, { x: cx, y: cy }) < 16) {
+      penColor = colors[i];
+    }
+  }
+
+  // Sizes
+  const sizeStartX = px + 80;
+  const sizeY = py + 163;
+  for (let i = 0; i < sizes.length; i++) {
+    const sx = sizeStartX + i * 46 + 15;
+    const sy = sizeY + 14;
+    if (dist({ x: mx, y: my }, { x: sx, y: sy }) < sizes[i] + 10) {
+      penSize = sizes[i];
+    }
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+// Particle dissolve effect
+function triggerDissolve() {
+  if (strokes.length === 0 && !currentStroke) return;
+
+  // Collect all stroke points to make particles
+  const allStrokes = [...strokes];
+  if (currentStroke) allStrokes.push(currentStroke);
+
+  for (const stroke of allStrokes) {
+    if (stroke.tool === 'eraser') continue;
+    for (let i = 0; i < stroke.points.length; i += 2) {
+      const pt = stroke.points[i];
+      // Apply current scale transform
+      const tx = scaleCenter.x + (pt.x - scaleCenter.x) * scale;
+      const ty = scaleCenter.y + (pt.y - scaleCenter.y) * scale;
+
+      for (let j = 0; j < 3; j++) {
+        particles.push({
+          x: tx + (Math.random() - 0.5) * 10,
+          y: ty + (Math.random() - 0.5) * 10,
+          vx: (Math.random() - 0.5) * 3,
+          vy: Math.random() * 1.5 + 0.5,
+          size: Math.random() * stroke.size * 0.8 + 1,
+          color: stroke.color,
+          alpha: 1,
+          rotation: Math.random() * Math.PI * 2,
+          rotSpeed: (Math.random() - 0.5) * 0.1,
+          life: 1
+        });
+      }
+    }
+  }
+
+  // Clear strokes
+  strokes = [];
+  currentStroke = null;
+  drawCtx.clearRect(0, 0, W, H);
+}
+
+function updateParticles() {
+  particleCtx.clearRect(0, 0, W, H);
+
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx + Math.sin(p.rotation) * 0.5;
+    p.y += p.vy;
+    p.vy += 0.02; // gravity
+    p.vx *= 0.99;
+    p.rotation += p.rotSpeed;
+    p.life -= 0.008;
+    p.alpha = p.life;
+
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+
+    particleCtx.save();
+    particleCtx.translate(p.x, p.y);
+    particleCtx.rotate(p.rotation);
+    particleCtx.globalAlpha = p.alpha;
+    particleCtx.fillStyle = p.color;
+    particleCtx.shadowColor = p.color;
+    particleCtx.shadowBlur = 6;
+
+    // Snowflake-like shape
+    const s = p.size;
+    particleCtx.beginPath();
+    for (let k = 0; k < 6; k++) {
+      const angle = (k / 6) * Math.PI * 2;
+      particleCtx.moveTo(0, 0);
+      particleCtx.lineTo(Math.cos(angle) * s, Math.sin(angle) * s);
+    }
+    particleCtx.strokeStyle = p.color;
+    particleCtx.lineWidth = 1;
+    particleCtx.stroke();
+
+    particleCtx.beginPath();
+    particleCtx.arc(0, 0, s * 0.4, 0, Math.PI * 2);
+    particleCtx.fill();
+
+    particleCtx.restore();
+  }
+}
+
+function updateModeBadge() {
+  if (currentTool === 'pen') {
+    modeBadge.textContent = '🖊️ 画笔';
+    modeBadge.style.borderColor = penColor;
+  } else {
+    modeBadge.textContent = '🧽 橡皮擦';
+    modeBadge.style.borderColor = '#ff5555';
+  }
+}
+
+// Animation loop
+function animate() {
+  updateParticles();
+  requestAnimationFrame(animate);
+}
+animate();
+
+// Handle canvas state when tab becomes visible again
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    redrawStrokes();
+  }
+});
+</script>
+</body>
+</html>
